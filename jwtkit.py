@@ -54,6 +54,26 @@ def sign(signing_input: bytes, secret: str, alg: str) -> str:
     return b64url_encode(mac)
 
 
+def read_token(arg: str) -> str:
+    """A token argument may be the token itself, '@file' to read a file, or '-' for stdin."""
+    if arg == "-":
+        return sys.stdin.read().strip()
+    if arg.startswith("@"):
+        with open(arg[1:], encoding="utf-8") as f:
+            return f.read().strip()
+    return arg.strip()
+
+
+def verify(token: str, secret: str, alg: str | None = None) -> bool:
+    """True iff the token's HS signature matches secret. alg defaults to the header's."""
+    header, _, _ = parse(token)
+    alg = alg or header.get("alg", "")
+    if alg not in ALGS:
+        raise ValueError(f"alg {alg!r} is not HMAC-verifiable")
+    h, p, s = split(token)
+    return hmac.compare_digest(sign(f"{h}.{p}".encode(), secret, alg), s)
+
+
 def _ts(payload: dict, key: str) -> str:
     if key not in payload:
         return ""
@@ -155,6 +175,16 @@ def cmd_crack(args) -> int:
     return 1
 
 
+def cmd_verify(args) -> int:
+    try:
+        ok = verify(args.token, args.secret, args.alg)
+    except ValueError as e:
+        print(f"[!] {e}", file=sys.stderr)
+        return 2
+    print("VALID" if ok else "invalid")
+    return 0 if ok else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Inspect and test JSON Web Tokens.")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -181,7 +211,19 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("-t", "--threads", type=int, default=8)
     c.set_defaults(func=cmd_crack)
 
+    v = sub.add_parser("verify", help="check the HS signature against a secret (exit 0 if valid)")
+    v.add_argument("token")
+    v.add_argument("secret")
+    v.add_argument("-a", "--alg", choices=list(ALGS), help="force algorithm (default: read from header)")
+    v.set_defaults(func=cmd_verify)
+
     args = ap.parse_args(argv)
+    if getattr(args, "token", None) is not None:
+        try:
+            args.token = read_token(args.token)
+        except OSError as e:
+            print(f"[!] {e}", file=sys.stderr)
+            return 2
     try:
         return args.func(args)
     except ValueError as e:
